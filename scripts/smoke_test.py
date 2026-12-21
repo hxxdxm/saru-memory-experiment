@@ -3,6 +3,7 @@
 사용법 (저장소 폴더에서):
     python scripts/smoke_test.py kakaocorp/kanana-2-3b-instruct
     python scripts/smoke_test.py Qwen/Qwen3.5-4B
+    python scripts/smoke_test.py Qwen/Qwen3.5-4B 43   # 시드 43으로 실행
 결과는 results/smoke_<모델이름>.json 에 저장된다.
 """
 import json
@@ -20,8 +21,9 @@ IS_QWEN35 = False
 # ---- 실험 조건: 두 모델에 똑같이 쓴다 ----
 MODEL_ID = sys.argv[1] if len(sys.argv) > 1 else "kakaocorp/kanana-2-3b-instruct"
 PROMPT_PATH = Path("prompts/system_prompt_A.txt")
+FEW_SHOT_PATH = Path("prompts/few_shot_examples.txt")  # 없으면 예시 없이 실행
 GEN_KWARGS = dict(max_new_tokens=256, do_sample=True, temperature=0.7, top_p=0.9)
-SEED = 42
+SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 42  # 두 번째 인자로 시드 지정
 DTYPE = torch.bfloat16  # RTX 3060은 bf16 지원
 
 # 모델 고르기용 질문 (나중에 평가 질문 세트에는 넣지 않는다)
@@ -33,7 +35,12 @@ SMOKE_QUESTIONS = [
     "반말로 편하게 말해 주면 안 돼요?",
 ]
 
-SYSTEM_PROMPT = PROMPT_PATH.read_text(encoding="utf-8")
+SYSTEM_PROMPT = PROMPT_PATH.read_text(encoding="utf-8").strip()
+USE_FEW_SHOT = FEW_SHOT_PATH.exists()
+if USE_FEW_SHOT:
+    # 규칙 뒤에 예시 대화를 이어 붙인다 (시스템 프롬프트 안에 넣어서 실제 대화 턴과 구분)
+    SYSTEM_PROMPT += "\n\n" + FEW_SHOT_PATH.read_text(encoding="utf-8").strip()
+print("few-shot 사용:", USE_FEW_SHOT)
 
 # ---- 모델 불러오기 ----
 IS_QWEN35 = "Qwen3.5" in MODEL_ID
@@ -91,18 +98,26 @@ for q in SMOKE_QUESTIONS:
     print("Q:", q, "\nA:", a, "\n" + "-" * 40)
 
 # ---- 결과와 실행 조건 저장 ----
+def count_tokens(text: str) -> int:
+    tok = tokenizer.tokenizer if IS_QWEN35 else tokenizer  # processor 안의 토크나이저
+    return len(tok(text, add_special_tokens=False)["input_ids"])
+
+
 run_info = {
     "model_id": MODEL_ID,
     "model_revision": HfApi().model_info(MODEL_ID).sha,
     "dtype": str(DTYPE),
     "gen_kwargs": GEN_KWARGS,
     "seed": SEED,
+    "few_shot": USE_FEW_SHOT,
+    "system_prompt_chars": len(SYSTEM_PROMPT),
+    "system_prompt_tokens": count_tokens(SYSTEM_PROMPT),  # B/C 입력량 비교용 기록
     "torch": torch.__version__,
     "transformers": transformers.__version__,
     "gpu": torch.cuda.get_device_name(0),
     "results": results,
 }
-out = Path("results") / f"smoke_{MODEL_ID.split('/')[-1]}.json"
+out = Path("results") / f"smoke_{MODEL_ID.split('/')[-1]}_seed{SEED}.json"
 out.parent.mkdir(exist_ok=True)
 out.write_text(json.dumps(run_info, ensure_ascii=False, indent=2), encoding="utf-8")
 print("저장:", out)
